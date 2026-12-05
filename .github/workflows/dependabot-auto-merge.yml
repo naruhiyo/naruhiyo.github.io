@@ -8,9 +8,7 @@ on:
     - cron: '23 */6 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: dependabot-auto-merge
@@ -23,11 +21,17 @@ jobs:
        github.event.workflow_run.conclusion == 'success' &&
        startsWith(github.event.workflow_run.head_branch, 'dependabot/'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Merge Dependabot PRs with passing checks
+        id: merge
         run: |
           candidates=$(gh api --paginate "repos/$GH_REPO/pulls?state=open&base=main&per_page=100" \
             --jq '.[] | select(.user.login == "dependabot[bot]" and .user.id == 49699333 and .draft == false and .head.repo.full_name == .base.repo.full_name) | .number')
@@ -37,4 +41,18 @@ jobs:
               --jq 'select(.mergeStateStatus == "CLEAN" and (.statusCheckRollup | length) > 0 and all(.statusCheckRollup[]; (.conclusion // .state) as $result | $result == "SUCCESS" or $result == "NEUTRAL" or $result == "SKIPPED")) | .headRefOid')
             [[ -n "$head" ]] || continue
             gh pr merge "$number" --merge --match-head-commit "$head"
+            echo "merged=true" >> "$GITHUB_OUTPUT"
           done <<< "$candidates"
+
+  publish:
+    needs: merge
+    if: ${{ always() && needs.merge.outputs.merged == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Start the existing site release workflow
+        run: gh workflow run app-release.yml --ref main
